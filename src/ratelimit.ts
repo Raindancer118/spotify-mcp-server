@@ -46,9 +46,9 @@ export const DEFAULT_BUCKETS: Record<BucketName, Bucket> = {
   playlist: {
     minGapMs: 1_000,
     windows: [
-      { ms: 60_000, max: 10 },
-      { ms: 3_600_000, max: 60 },
-      { ms: 86_400_000, max: 300 },
+      { ms: 60_000, max: 20 },
+      { ms: 3_600_000, max: 100 },
+      { ms: 86_400_000, max: 500 },
     ],
   },
 };
