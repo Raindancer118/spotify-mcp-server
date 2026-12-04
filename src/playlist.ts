@@ -65,10 +65,13 @@ const getPlaylist = defineTool({
 
       const owner =
         playlist.owner?.display_name ?? playlist.owner?.id ?? 'Unknown';
-      const tracksTotal =
-        playlist.tracks?.total ??
-        (playlist as { items?: { total?: number } }).items?.total ??
-        0;
+      // Since the March 2026 migration the track container is returned as
+      // `items`; older responses (and the SDK types) still say `tracks`.
+      const counts = playlist as unknown as {
+        tracks?: { total?: number };
+        items?: { total?: number };
+      };
+      const tracksTotal = counts.tracks?.total ?? counts.items?.total ?? 0;
       const isPublic = playlist.public ? 'Public' : 'Private';
       const isCollaborative = playlist.collaborative ? ' | Collaborative' : '';
       const description = playlist.description
@@ -346,11 +349,7 @@ const unfollowPlaylist = defineTool({
     "Remove a playlist from the current user's library (unfollow). " +
     'Note: Spotify does not allow permanent deletion of playlists via the API.',
   schema: {
-    playlistId: z
-      .string()
-      .describe(
-        'The playlist to unfollow, by Spotify ID or by name (case-insensitive)',
-      ),
+    playlistId: playlistParam,
   },
   handler: async (args, _extra: SpotifyHandlerExtra) => {
     const { playlistId: playlistRef } = args;
@@ -371,16 +370,7 @@ const unfollowPlaylist = defineTool({
         ],
       };
     } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error unfollowing playlist: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          },
-        ],
-      };
+      return toolError('unfollowing playlist', error);
     }
   },
 });

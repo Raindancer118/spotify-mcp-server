@@ -1,4 +1,4 @@
-import type { MaxInt } from '@spotify/web-api-ts-sdk';
+import type { Artist, MaxInt, Page } from '@spotify/web-api-ts-sdk';
 import { z } from 'zod';
 import { playlistIdFrom, playlistParam } from './resolve.js';
 import { defineTool } from './tool.js';
@@ -151,7 +151,9 @@ const searchSpotify = defineTool({
                 typeof track.popularity === 'number'
                   ? `, popularity: ${track.popularity}`
                   : '';
-              return `${i + 1}. "${track.name}" by ${artists} (${duration}${popularity}) - ID: ${track.id}`;
+              const album = track.album?.name ? ` [${track.album.name}]` : '';
+              const explicit = track.explicit ? ' [E]' : '';
+              return `${i + 1}. "${track.name}"${explicit} by ${artists}${album} (${duration}${popularity}) - ID: ${track.id}`;
             })
             .join('\n');
         } else if (type === 'album' && results.albums) {
@@ -410,7 +412,8 @@ const getPlaylistTracks = defineTool({
         if (isTrack(track)) {
           const artists = track.artists.map((a) => a.name).join(', ');
           const duration = formatDuration(track.duration_ms);
-          return `${offset + i + 1}. "${track.name}" by ${artists} (${duration}) - ID: ${track.id}`;
+          const explicit = track.explicit ? ' [E]' : '';
+          return `${offset + i + 1}. "${track.name}"${explicit} by ${artists} (${duration}) - ID: ${track.id}`;
         }
 
         if (track.type === 'episode') {
@@ -757,7 +760,11 @@ const getTopTracks = defineTool({
       .map((track, i) => {
         const artists = track.artists.map((a) => a.name).join(', ');
         const duration = formatDuration(track.duration_ms);
-        return `${i + 1}. "${track.name}" by ${artists} (${duration}) - Popularity: ${track.popularity} - ID: ${track.id}`;
+        const popularity =
+          typeof track.popularity === 'number'
+            ? ` - Popularity: ${track.popularity}`
+            : '';
+        return `${i + 1}. "${track.name}" by ${artists} (${duration})${popularity} - ID: ${track.id}`;
       })
       .join('\n');
 
@@ -812,11 +819,16 @@ const getTopArtists = defineTool({
 
     const formatted = top.items
       .map((artist, i) => {
+        // Spotify omits genres/popularity for apps in Development Mode.
         const genres =
-          artist.genres.length > 0
+          artist.genres?.length > 0
             ? ` - Genres: ${artist.genres.slice(0, 3).join(', ')}`
             : '';
-        return `${i + 1}. ${artist.name} - Popularity: ${artist.popularity}${genres} - ID: ${artist.id}`;
+        const popularity =
+          typeof artist.popularity === 'number'
+            ? ` - Popularity: ${artist.popularity}`
+            : '';
+        return `${i + 1}. ${artist.name}${popularity}${genres} - ID: ${artist.id}`;
       })
       .join('\n');
 
@@ -825,6 +837,70 @@ const getTopArtists = defineTool({
         {
           type: 'text',
           text: `# Top Artists (${TIME_RANGE_LABEL[timeRange]})\n\n${formatted}`,
+        },
+      ],
+    };
+  },
+});
+
+const getFollowedArtists = defineTool({
+  name: 'getFollowedArtists',
+  description:
+    'Get the artists the current user follows. Unlike getTopArtists, this ' +
+    'reflects artists the user chose to follow rather than listening history.',
+  schema: {
+    limit: z
+      .number()
+      .min(1)
+      .max(50)
+      .optional()
+      .describe('Maximum number of artists to return (1-50)'),
+    after: z
+      .string()
+      .optional()
+      .describe(
+        'Cursor from a previous call (the last artist ID) to fetch the next page',
+      ),
+  },
+  handler: async (args, _extra: SpotifyHandlerExtra) => {
+    const { limit = 20, after } = args;
+
+    // This endpoint pages by cursor, which the SDK's Page type doesn't model.
+    const { artists } = await spotifyFetch<{
+      artists: Page<Artist> & { cursors?: { after?: string | null } };
+    }>('me/following', { query: { type: 'artist', limit, after } });
+
+    if (artists.items.length === 0) {
+      return {
+        content: [{ type: 'text', text: 'No followed artists found.' }],
+      };
+    }
+
+    const formatted = artists.items
+      .map((artist, i) => {
+        // Spotify omits genres/popularity for apps in Development Mode.
+        const genres =
+          artist.genres?.length > 0
+            ? ` - Genres: ${artist.genres.slice(0, 3).join(', ')}`
+            : '';
+        const popularity =
+          typeof artist.popularity === 'number'
+            ? ` - Popularity: ${artist.popularity}`
+            : '';
+        return `${i + 1}. ${artist.name}${popularity}${genres} - ID: ${artist.id}`;
+      })
+      .join('\n');
+
+    const nextCursor = artists.next ? artists.cursors?.after : undefined;
+    const more = nextCursor
+      ? `\n\nMore available — pass after: "${nextCursor}" for the next page.`
+      : '';
+
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `# Followed Artists (${artists.items.length} of ${artists.total})\n\n${formatted}${more}`,
         },
       ],
     };
@@ -842,4 +918,5 @@ export const readTools = [
   getAvailableDevices,
   getTopTracks,
   getTopArtists,
+  getFollowedArtists,
 ];

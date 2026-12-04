@@ -106,7 +106,7 @@ export function mockHttp(t, expected) {
     );
     if (step.contentType)
       assert.equal(request.headers.get('content-type'), step.contentType);
-    if (step.rawBody !== undefined) assert.equal(body, step.rawBody);
+    if (step.expectedBody !== undefined) assert.equal(body, step.expectedBody);
     if (step.body !== undefined) assert.deepEqual(JSON.parse(body), step.body);
     if (step.form)
       assert.deepEqual(
@@ -114,9 +114,14 @@ export function mockHttp(t, expected) {
         step.form,
       );
     return new Response(
-      step.response === undefined ? null : JSON.stringify(step.response),
+      step.rawBody ??
+        (step.response === undefined ? null : JSON.stringify(step.response)),
       {
-        status: step.status ?? (step.response === undefined ? 204 : 200),
+        status:
+          step.status ??
+          (step.response === undefined && step.rawBody === undefined
+            ? 204
+            : 200),
         headers: { 'Content-Type': 'application/json', ...step.headers },
       },
     );

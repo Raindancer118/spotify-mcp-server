@@ -34,7 +34,7 @@ test('uploadPlaylistCover sends a local JPEG as base64', async (t) => {
         url: `playlists/${P22}/images`,
         method: 'PUT',
         contentType: 'image/jpeg',
-        rawBody: jpeg.toString('base64'),
+        expectedBody: jpeg.toString('base64'),
         status: 202,
       },
     ],

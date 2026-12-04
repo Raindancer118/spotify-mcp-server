@@ -128,6 +128,16 @@ const cases = [
     text: /No top artists/,
   },
   {
+    name: 'getFollowedArtists',
+    http: [
+      {
+        url: 'me/following?type=artist&limit=20',
+        response: { artists: { items: [], next: null, total: 0 } },
+      },
+    ],
+    text: /No followed artists/,
+  },
+  {
     name: 'playMusic',
     args: { type: 'track', id: 'track1' },
     http: [
@@ -411,6 +421,237 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
     });
   }
 }
+
+test('top items omit genres and popularity when Development Mode strips them', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    {
+      url: 'me/top/artists?time_range=medium_term&limit=20',
+      response: { items: [{ id: 'artist1', name: 'Test Artist' }] },
+    },
+    {
+      url: 'me/top/tracks?time_range=medium_term&limit=20',
+      response: { items: [track] },
+    },
+  ]);
+  const client = await connect(t);
+
+  const artists = await client.callTool({
+    name: 'getTopArtists',
+    arguments: {},
+  });
+  assert.equal(artists.isError, undefined);
+  assert.match(resultText(artists), /1\. Test Artist - ID: artist1/);
+
+  const tracks = await client.callTool({ name: 'getTopTracks', arguments: {} });
+  assert.doesNotMatch(resultText(tracks), /undefined/);
+  assert.match(resultText(tracks), /"Test Track" by Test Artist \(3:00\) - ID/);
+});
+
+test('getFollowedArtists pages by cursor', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    {
+      url: 'me/following?type=artist&limit=2',
+      response: {
+        artists: {
+          items: [
+            { id: 'artist1', name: 'First Artist', genres: ['dubstep'] },
+            { id: 'artist2', name: 'Second Artist', popularity: 40 },
+          ],
+          next: 'https://api.spotify.com/v1/me/following?type=artist&after=artist2&limit=2',
+          cursors: { after: 'artist2' },
+          total: 3,
+        },
+      },
+    },
+    {
+      url: 'me/following?type=artist&limit=2&after=artist2',
+      response: {
+        artists: {
+          items: [{ id: 'artist3', name: 'Third Artist' }],
+          next: null,
+          cursors: { after: null },
+          total: 3,
+        },
+      },
+    },
+  ]);
+  const client = await connect(t);
+
+  const first = resultText(
+    await client.callTool({
+      name: 'getFollowedArtists',
+      arguments: { limit: 2 },
+    }),
+  );
+  assert.match(first, /# Followed Artists \(2 of 3\)/);
+  assert.match(first, /1\. First Artist - Genres: dubstep - ID: artist1/);
+  assert.match(first, /2\. Second Artist - Popularity: 40 - ID: artist2/);
+  assert.match(first, /after: "artist2"/);
+
+  const last = resultText(
+    await client.callTool({
+      name: 'getFollowedArtists',
+      arguments: { limit: 2, after: 'artist2' },
+    }),
+  );
+  assert.match(last, /1\. Third Artist - ID: artist3/);
+  assert.doesNotMatch(last, /More available|undefined/);
+});
+
+const queuePost = (uri, deviceId) => ({
+  url: `me/player/queue?uri=${encodeURIComponent(uri)}${deviceId ? `&device_id=${deviceId}` : ''}`,
+  method: 'POST',
+});
+
+test('addToQueue queues a list of tracks and episodes in order', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    queuePost('spotify:track:track1'),
+    queuePost('spotify:episode:episode1'),
+    queuePost('spotify:track:track2'),
+  ]);
+  const client = await connect(t);
+  const result = await client.callTool({
+    name: 'addToQueue',
+    arguments: {
+      trackIds: ['track1', 'spotify:episode:episode1', 'spotify:track:track2'],
+    },
+  });
+  assert.equal(result.isError, undefined);
+  assert.match(resultText(result), /Added 3 items to queue/);
+});
+
+test('addToQueue treats the queue endpoint’s non-JSON 200 body as success', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    { ...queuePost('spotify:track:track1'), rawBody: 'o0mcsLwLby' },
+    { ...queuePost('spotify:track:track2'), rawBody: 'o0mcsLwLbz' },
+  ]);
+  const client = await connect(t);
+  const result = await client.callTool({
+    name: 'addToQueue',
+    arguments: { trackIds: ['track1', 'track2'] },
+  });
+  assert.match(resultText(result), /Added 2 items to queue/);
+});
+
+test('a non-JSON body on a GET is still an error', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    {
+      url: 'playlists/playlist1/items?limit=50&offset=0&additional_types=track%2Cepisode',
+      rawBody: '<html>oops</html>',
+    },
+  ]);
+  const client = await connect(t);
+  const result = await client.callTool({
+    name: 'addToQueue',
+    arguments: { type: 'playlist', id: 'playlist1' },
+  });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /Error reading playlist/);
+});
+
+test('addToQueue expands a playlist into its tracks, skipping unqueueable ones', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    {
+      url: 'playlists/playlist1/items?limit=50&offset=0&additional_types=track%2Cepisode',
+      response: {
+        total: 4,
+        items: [
+          { item: { uri: 'spotify:track:track1' } },
+          { item: null },
+          { item: { uri: 'spotify:local:Artist:Album:Song:180' } },
+          { track: { uri: 'spotify:episode:episode1' } },
+        ],
+      },
+    },
+    queuePost('spotify:track:track1'),
+    queuePost('spotify:episode:episode1'),
+  ]);
+  const client = await connect(t);
+  const result = await client.callTool({
+    name: 'addToQueue',
+    arguments: { uri: 'spotify:playlist:playlist1' },
+  });
+  const text = resultText(result);
+  assert.match(text, /Added 2 items from playlist playlist1 to queue/);
+  assert.match(text, /Skipped 2 removed or local tracks/);
+  assert.doesNotMatch(text, /more; call again/);
+});
+
+test('addToQueue pages through an album from an offset and reports what is left', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    {
+      url: 'albums/album1/tracks?limit=2&offset=1',
+      response: {
+        total: 5,
+        items: [{ uri: 'spotify:track:t2' }, { uri: 'spotify:track:t3' }],
+      },
+    },
+    queuePost('spotify:track:t2', 'device1'),
+    queuePost('spotify:track:t3', 'device1'),
+  ]);
+  const client = await connect(t);
+  const result = await client.callTool({
+    name: 'addToQueue',
+    arguments: {
+      type: 'album',
+      id: 'album1',
+      offset: 1,
+      limit: 2,
+      deviceId: 'device1',
+    },
+  });
+  const text = resultText(result);
+  assert.match(text, /Added 2 items from album album1 to queue/);
+  assert.match(text, /has 2 more; call again with offset 3/);
+});
+
+test('addToQueue reports how far it got when Spotify fails mid-batch', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    queuePost('spotify:track:track1'),
+    {
+      ...queuePost('spotify:track:track2'),
+      status: 500,
+      response: { error: { message: 'Server error' } },
+    },
+  ]);
+  const client = await connect(t);
+  const result = await client.callTool({
+    name: 'addToQueue',
+    arguments: { trackIds: ['track1', 'track2', 'track3'] },
+  });
+  assert.equal(result.isError, true);
+  const text = result.content[0].text;
+  assert.match(text, /Queued 1 of 3 items/);
+  assert.match(text, /starting with: spotify:track:track2/);
+});
+
+test('addToQueue rejects artists and ambiguous input before any request', async (t) => {
+  mockConfig(t);
+  mockHttp(t, []);
+  const client = await connect(t);
+  for (const args of [
+    { uri: 'spotify:artist:artist1' },
+    {},
+    { trackIds: ['track1'], uri: 'spotify:track:track2' },
+    { type: 'album', id: 'album1/../me' },
+  ]) {
+    const result = await client
+      .callTool({ name: 'addToQueue', arguments: args })
+      .catch((error) => ({
+        isError: true,
+        content: [{ text: String(error) }],
+      }));
+    assert.equal(result.isError, true, JSON.stringify(args));
+  }
+});
 
 test('Spotify HTTP failures become MCP tool errors', async (t) => {
   mockConfig(t);
@@ -1570,4 +1811,29 @@ test('a playlist created by the server is resolvable by name without a list fetc
     arguments: { playlistId: 'Storage' },
   });
   assert.match(resultText(result), /\[t1\]/);
+});
+// Playlist arguments may also be names, so these are looked up in the playlist
+// list; the point is that they never end up in a request path.
+test('playlist IDs that could alter the API path never reach a request path', async (t) => {
+  mockConfig(t);
+  mockHttp(
+    t,
+    Array.from({ length: 5 }, () => playlistsPage()),
+  );
+  const client = await connect(t, { pin: '2026-07-28' });
+  for (const playlistId of [
+    '../me/player',
+    'abc/followers',
+    'abc?market=ES',
+    'abc#',
+    'a%2Fb',
+  ]) {
+    const result = await client
+      .callTool({ name: 'unfollowPlaylist', arguments: { playlistId } })
+      .catch((error) => ({
+        isError: true,
+        content: [{ text: String(error) }],
+      }));
+    assert.equal(result.isError, true, playlistId);
+  }
 });
