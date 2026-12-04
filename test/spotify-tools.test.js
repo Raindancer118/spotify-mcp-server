@@ -1837,3 +1837,24 @@ test('playlist IDs that could alter the API path never reach a request path', as
     assert.equal(result.isError, true, playlistId);
   }
 });
+
+test('spotifyFetch honours an HTTP-date Retry-After beyond the wait budget', async (t) => {
+  const url = 'me/tracks?limit=50&offset=0';
+  const result = await run(
+    t,
+    [
+      {
+        url,
+        status: 429,
+        headers: {
+          'Retry-After': new Date(Date.now() + 120_000).toUTCString(),
+        },
+        response: { error: { message: 'rate' } },
+      },
+    ],
+    'getAllSavedTracks',
+    {},
+  );
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /retry after 1[12]\d seconds/i);
+});
